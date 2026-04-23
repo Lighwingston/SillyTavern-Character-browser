@@ -259,16 +259,56 @@ export async function importViaSTUrl(url) {
 }
 
 /**
+ * Merge all character definition fields into a single description string.
+ * This consolidates description, personality, scenario, system_prompt, etc.
+ * into one block so SillyTavern shows everything in the Description field.
+ *
+ * @param {Object} v2Data - Character data with separate fields
+ * @returns {string} - Merged description text
+ */
+function buildMergedDescription(v2Data) {
+    const parts = [];
+
+    // Main description / persona
+    const desc = (v2Data.description || '').trim();
+    if (desc) {
+        parts.push(desc);
+    }
+
+    // Personality
+    const personality = (v2Data.personality || '').trim();
+    if (personality && personality !== desc) {
+        parts.push(`[Personality]\n${personality}`);
+    }
+
+    // Scenario
+    const scenario = (v2Data.scenario || '').trim();
+    if (scenario) {
+        parts.push(`[Scenario]\n${scenario}`);
+    }
+
+    // System prompt
+    const sysPrompt = (v2Data.system_prompt || '').trim();
+    if (sysPrompt) {
+        parts.push(`[System Prompt]\n${sysPrompt}`);
+    }
+
+    // Post-history instructions
+    const postHist = (v2Data.post_history_instructions || '').trim();
+    if (postHist) {
+        parts.push(`[Post-History Instructions]\n${postHist}`);
+    }
+
+    return parts.join('\n\n');
+}
+
+/**
  * Import a character from V2 JSON data + avatar blob.
  * Used for providers that don't have a direct URL import in ST.
  *
- * SillyTavern's /api/characters/import expects:
- *   - FormData with a single file field named "avatar" (multer.single('avatar'))
- *   - A text field "file_type" indicating format: "json" or "png"
- *
- * For JSON import: we upload V2 JSON as a .json file via the "avatar" field.
- * The character will get a default avatar. If we have an avatar blob, we
- * first import the JSON, then update the avatar separately.
+ * All character definition fields (description, personality, scenario, etc.)
+ * are merged into a single "description" field so that everything appears
+ * in one place in SillyTavern's character editor.
  *
  * @param {Object} v2Data - Character V2 JSON (name, description, personality, etc.)
  * @param {Blob|null} avatarBlob - Avatar image blob
@@ -278,20 +318,23 @@ export async function importViaSTUrl(url) {
 export async function importViaJSON(v2Data, avatarBlob, avatarFileName = 'avatar.png') {
     const ctx = SillyTavern.getContext();
 
+    // Merge all definition fields into one description block
+    const mergedDescription = buildMergedDescription(v2Data);
+
     // Build a character card V2 spec wrapper
     const cardData = {
         spec: 'chara_card_v2',
         spec_version: '2.0',
         data: {
             name: v2Data.name || 'Unknown',
-            description: v2Data.description || '',
-            personality: v2Data.personality || '',
-            scenario: v2Data.scenario || '',
+            description: mergedDescription,
+            personality: '',
+            scenario: '',
             first_mes: v2Data.first_mes || '',
             mes_example: v2Data.mes_example || '',
             creator_notes: v2Data.creator_notes || '',
-            system_prompt: v2Data.system_prompt || '',
-            post_history_instructions: v2Data.post_history_instructions || '',
+            system_prompt: '',
+            post_history_instructions: '',
             tags: v2Data.tags || [],
             creator: v2Data.creator || '',
             character_version: v2Data.character_version || '',
