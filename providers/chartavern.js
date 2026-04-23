@@ -1,8 +1,7 @@
 // ──────────────────────────────────────────────
 // Provider: CharacterTavern
 // ──────────────────────────────────────────────
-import { proxyFetch, proxyFetchJSON, proxyFetchBlob, importViaJSON, getProxiedImageUrl } from './base.js';
-import { parsePngCharacterCard } from '../lib/png-parser.js';
+import { proxyFetch, proxyFetchJSON, proxyFetchBlob, importViaJSON, getProxiedImageUrl, getSTHeaders } from './base.js';
 
 const CT_API_BASE = 'https://character-tavern.com/api';
 const CT_CARDS_CDN = 'https://cards.character-tavern.com';
@@ -167,20 +166,37 @@ export const chartavernProvider = {
     },
 
     async importCard(card, detail) {
-        // Download the PNG card which has embedded V2 JSON
+        // Download the PNG card which has embedded V2 JSON and upload directly to ST
+        // ST's import endpoint handles PNG parsing server-side
         try {
             const pngBlob = await proxyFetchBlob(`${CT_CARDS_CDN}/${encodeURI(card.id)}.png`);
-            const { json } = await parsePngCharacterCard(pngBlob);
 
-            // Import using the extracted JSON + the PNG as avatar
-            await importViaJSON(
-                {
-                    ...(json?.data || json),
-                    extensions: { ...(json?.data?.extensions || json?.extensions || {}), chartavern: { id: card.id } },
-                },
-                pngBlob,
-                'character.png',
-            );
+            const formData = new FormData();
+            formData.append('avatar', pngBlob, 'character.png');
+            formData.append('file_type', 'png');
+
+            const stHeaders = getSTHeaders();
+            delete stHeaders['Content-Type'];
+
+            const res = await fetch('/api/characters/import', {
+                method: 'POST',
+                headers: stHeaders,
+                body: formData,
+            });
+
+            if (!res.ok) {
+                const errText = await res.text().catch(() => '');
+                throw new Error(`PNG import failed: ${res.status} ${errText}`);
+            }
+
+            // Refresh character list
+            try {
+                const ctx = SillyTavern.getContext();
+                if (typeof ctx.getCharacters === 'function') {
+                    await ctx.getCharacters();
+                }
+            } catch { /* ignore */ }
+
             return;
         } catch (pngErr) {
             console.warn('[chub-search] PNG import failed, trying JSON import:', pngErr.message);

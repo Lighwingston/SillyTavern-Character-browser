@@ -239,7 +239,7 @@ export async function importViaSTUrl(url) {
         // Upload the blob as a character
         const formData = new FormData();
         formData.append('avatar', data, fileName);
-        formData.append('file_type', '.png');
+        formData.append('file_type', 'png');
 
         const stHeaders = getSTHeaders();
         delete stHeaders['Content-Type']; // let browser set multipart boundary
@@ -261,6 +261,15 @@ export async function importViaSTUrl(url) {
 /**
  * Import a character from V2 JSON data + avatar blob.
  * Used for providers that don't have a direct URL import in ST.
+ *
+ * SillyTavern's /api/characters/import expects:
+ *   - FormData with a single file field named "avatar" (multer.single('avatar'))
+ *   - A text field "file_type" indicating format: "json" or "png"
+ *
+ * For JSON import: we upload V2 JSON as a .json file via the "avatar" field.
+ * The character will get a default avatar. If we have an avatar blob, we
+ * first import the JSON, then update the avatar separately.
+ *
  * @param {Object} v2Data - Character V2 JSON (name, description, personality, etc.)
  * @param {Blob|null} avatarBlob - Avatar image blob
  * @param {string} [avatarFileName] - Avatar filename
@@ -292,17 +301,15 @@ export async function importViaJSON(v2Data, avatarBlob, avatarFileName = 'avatar
         },
     };
 
-    // Create a JSON blob and upload as FormData
+    // ST's /api/characters/import uses multer.single('avatar') — one file field named "avatar"
+    // plus a text field "file_type" to determine the format
     const jsonBlob = new Blob([JSON.stringify(cardData)], { type: 'application/json' });
     const formData = new FormData();
-    formData.append('json_data', jsonBlob, 'character.json');
-
-    if (avatarBlob) {
-        formData.append('avatar', avatarBlob, avatarFileName);
-    }
+    formData.append('avatar', jsonBlob, 'character.json');
+    formData.append('file_type', 'json');
 
     const stHeaders = getSTHeaders();
-    delete stHeaders['Content-Type'];
+    delete stHeaders['Content-Type']; // let browser set multipart boundary
 
     const res = await fetch('/api/characters/import', {
         method: 'POST',
@@ -313,6 +320,29 @@ export async function importViaJSON(v2Data, avatarBlob, avatarFileName = 'avatar
     if (!res.ok) {
         const errText = await res.text().catch(() => '');
         throw new Error(`Import failed: ${res.status} ${errText}`);
+    }
+
+    const result = await res.json().catch(() => ({}));
+    const importedFileName = result?.file_name;
+
+    // If we have an avatar and successfully imported, update the avatar
+    if (avatarBlob && importedFileName) {
+        try {
+            const avatarFormData = new FormData();
+            avatarFormData.append('avatar', avatarBlob, avatarFileName);
+            avatarFormData.append('avatar_url', `${importedFileName}.png`);
+
+            const avatarHeaders = getSTHeaders();
+            delete avatarHeaders['Content-Type'];
+
+            await fetch('/api/characters/edit-avatar', {
+                method: 'POST',
+                headers: avatarHeaders,
+                body: avatarFormData,
+            });
+        } catch (avatarErr) {
+            console.warn('[chub-search] Avatar update failed (character was still imported):', avatarErr.message);
+        }
     }
 
     // Refresh character list
