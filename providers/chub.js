@@ -1,7 +1,7 @@
 // ──────────────────────────────────────────────
 // Provider: ChubAI
 // ──────────────────────────────────────────────
-import { proxyFetchJSON, importViaSTUrl, getProxiedImageUrl } from './base.js';
+import { proxyFetchJSON, proxyFetchBlob, importViaJSON, getProxiedImageUrl, getSTHeaders } from './base.js';
 
 const CHUB_GATEWAY = 'https://gateway.chub.ai';
 const CHUB_API = 'https://api.chub.ai';
@@ -139,11 +139,29 @@ export const chubProvider = {
 
     async fetchDetail(card) {
         try {
+            // Use gateway.chub.ai from browser (CORS-friendly, bypasses Cloudflare)
             const nocache = Date.now();
-            const raw = await proxyFetchJSON(
-                `${CHUB_API}/api/characters/${encodeURI(card.id)}?full=true&nocache=${nocache}`,
-                { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } },
-            );
+            let raw;
+            try {
+                const res = await fetch(`${CHUB_GATEWAY}/api/characters/${encodeURI(card.id)}?full=true&nocache=${nocache}`, {
+                    method: 'GET',
+                    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+                });
+                if (res.ok) {
+                    raw = await res.json();
+                }
+            } catch (directErr) {
+                console.warn('[chub-search] Direct gateway detail failed, trying proxy:', directErr.message);
+            }
+
+            // Fallback to proxy
+            if (!raw) {
+                raw = await proxyFetchJSON(
+                    `${CHUB_API}/api/characters/${encodeURI(card.id)}?full=true&nocache=${nocache}`,
+                    { headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' } },
+                );
+            }
+
             const node = raw?.data?.node ?? raw?.node;
             if (!node) return null;
             const def = node.definition || {};
@@ -156,6 +174,7 @@ export const chubProvider = {
                 alternateGreetings: def.alternate_greetings || [],
                 creatorNotes: def.description || undefined,
                 hasLorebook: !!def.embedded_lorebook,
+                _embeddedLorebook: def.embedded_lorebook || undefined,
             };
         } catch (err) {
             console.error('[chub-search] Detail fetch error:', err);
@@ -163,7 +182,38 @@ export const chubProvider = {
         }
     },
 
-    async importCard(card) {
-        await importViaSTUrl(`https://chub.ai/characters/${card.id}`);
+    async importCard(card, detail) {
+        // Fetch full detail if not already loaded
+        let cardDetail = detail;
+        if (!cardDetail) cardDetail = await this.fetchDetail(card);
+
+        const v2 = {
+            name: card.name,
+            description: cardDetail?.description || '',
+            personality: cardDetail?.personality || '',
+            scenario: cardDetail?.scenario || '',
+            first_mes: cardDetail?.firstMessage || '',
+            mes_example: cardDetail?.exampleDialogs || '',
+            creator_notes: cardDetail?.creatorNotes || '',
+            tags: card.tags,
+            creator: card.creator,
+            alternate_greetings: cardDetail?.alternateGreetings || [],
+            character_book: cardDetail?._embeddedLorebook || undefined,
+            extensions: { chub: { id: card.id } },
+        };
+
+        // Fetch avatar image
+        let avatarBlob = null;
+        try {
+            avatarBlob = await proxyFetchBlob(`${CHUB_AVATARS}/avatars/${encodeURI(card.id)}/chara_card_v2.png`);
+        } catch {
+            try {
+                avatarBlob = await proxyFetchBlob(`${CHUB_AVATARS}/avatars/${encodeURI(card.id)}/avatar.webp`);
+            } catch {
+                /* no avatar */
+            }
+        }
+
+        await importViaJSON(v2, avatarBlob, 'avatar.png');
     },
 };

@@ -1,7 +1,7 @@
 // ──────────────────────────────────────────────
 // Provider: Pygmalion (Connect RPC)
 // ──────────────────────────────────────────────
-import { proxyFetch, proxyFetchJSON, importViaSTUrl, getProxiedImageUrl } from './base.js';
+import { proxyFetch, proxyFetchJSON, proxyFetchBlob, importViaJSON, getProxiedImageUrl } from './base.js';
 
 const PYG_API_BASE = 'https://server.pygmalion.chat/galatea.v1.PublicCharacterService';
 const PYG_AUTH_URL = 'https://auth.pygmalion.chat/session';
@@ -236,7 +236,37 @@ export const pygmalionProvider = {
         };
     },
 
-    async importCard(card) {
-        await importViaSTUrl(`https://pygmalion.chat/character/${card.id}`);
+    async importCard(card, detail) {
+        let cardDetail = detail;
+        if (!cardDetail) cardDetail = await this.fetchDetail(card);
+
+        const v2 = {
+            name: card.name,
+            description: cardDetail?.description || '',
+            personality: '',
+            scenario: '',
+            first_mes: cardDetail?.firstMessage || '',
+            mes_example: cardDetail?.exampleDialogs || '',
+            creator_notes: cardDetail?.creatorNotes || '',
+            tags: card.tags,
+            creator: card.creator,
+            alternate_greetings: cardDetail?.alternateGreetings || [],
+            extensions: { pygmalion: { id: card.id } },
+        };
+
+        // Fetch avatar
+        let avatarBlob = null;
+        const raw = card._raw;
+        const av = raw?.avatarUrl;
+        if (av) {
+            try {
+                const url = av.startsWith('http') ? av : `https://assets.pygmalion.chat/${av}`;
+                avatarBlob = await proxyFetchBlob(url);
+            } catch {
+                /* ignore */
+            }
+        }
+
+        await importViaJSON(v2, avatarBlob, 'avatar.webp');
     },
 };
