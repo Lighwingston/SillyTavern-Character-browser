@@ -1,3 +1,5 @@
+import { writePngCharacterCard, createMinimalPng } from '../lib/png-parser.js';
+
 // ──────────────────────────────────────────────
 // Base provider utilities & CORS proxy helpers
 // ──────────────────────────────────────────────
@@ -306,12 +308,13 @@ function buildMergedDescription(v2Data) {
  * Import a character from V2 JSON data + avatar blob.
  * Used for providers that don't have a direct URL import in ST.
  *
- * All character definition fields (description, personality, scenario, etc.)
- * are merged into a single "description" field so that everything appears
- * in one place in SillyTavern's character editor.
+ * Creates a proper PNG character card by embedding the V2 JSON into
+ * the PNG's tEXt chunk (keyword "chara"), then uploads it as a single
+ * PNG file to /api/characters/import. This ensures avatar + data are
+ * imported together atomically.
  *
  * @param {Object} v2Data - Character V2 JSON (name, description, personality, etc.)
- * @param {Blob|null} avatarBlob - Avatar image blob
+ * @param {Blob|null} avatarBlob - Avatar image blob (PNG, WebP, JPG, etc.)
  * @param {string} [avatarFileName] - Avatar filename
  * @returns {Promise<void>}
  */
@@ -344,47 +347,73 @@ export async function importViaJSON(v2Data, avatarBlob, avatarFileName = 'avatar
         },
     };
 
-    // ST's /api/characters/import uses multer.single('avatar') — one file field named "avatar"
-    // plus a text field "file_type" to determine the format
-    const jsonBlob = new Blob([JSON.stringify(cardData)], { type: 'application/json' });
-    const formData = new FormData();
-    formData.append('avatar', jsonBlob, 'character.json');
-    formData.append('file_type', 'json');
+    // Strategy: embed JSON into PNG and upload as PNG character card
+    // This ensures avatar and data are imported together in one request
+    let pngBlob;
 
-    const stHeaders = getSTHeaders();
-    delete stHeaders['Content-Type']; // let browser set multipart boundary
+    if (avatarBlob && avatarBlob.size > 0) {
+        // Convert avatar to PNG if needed, then embed character data
+        let pngAvatarBlob = avatarBlob;
 
-    const res = await fetch('/api/characters/import', {
-        method: 'POST',
-        headers: stHeaders,
-        body: formData,
-    });
+        // If avatar is not PNG (e.g., WebP), convert it to PNG via canvas
+        if (avatarBlob.type && !avatarBlob.type.includes('png')) {
+            try {
+                pngAvatarBlob = await convertToPng(avatarBlob);
+            } catch (convErr) {
+                console.warn('[chub-search] Avatar conversion to PNG failed:', convErr.message);
+                // Fall back to JSON-only import
+                pngAvatarBlob = null;
+            }
+        }
 
-    if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`Import failed: ${res.status} ${errText}`);
+        if (pngAvatarBlob) {
+            try {
+                pngBlob = await writePngCharacterCard(pngAvatarBlob, cardData);
+            } catch (embedErr) {
+                console.warn('[chub-search] PNG embedding failed:', embedErr.message);
+                pngBlob = null;
+            }
+        }
     }
 
-    const result = await res.json().catch(() => ({}));
-    const importedFileName = result?.file_name;
+    if (pngBlob) {
+        // Upload as PNG character card (avatar + JSON in one file)
+        const formData = new FormData();
+        formData.append('avatar', pngBlob, 'character.png');
+        formData.append('file_type', 'png');
 
-    // If we have an avatar and successfully imported, update the avatar
-    if (avatarBlob && importedFileName) {
-        try {
-            const avatarFormData = new FormData();
-            avatarFormData.append('avatar', avatarBlob, avatarFileName);
-            avatarFormData.append('avatar_url', `${importedFileName}.png`);
+        const stHeaders = getSTHeaders();
+        delete stHeaders['Content-Type'];
 
-            const avatarHeaders = getSTHeaders();
-            delete avatarHeaders['Content-Type'];
+        const res = await fetch('/api/characters/import', {
+            method: 'POST',
+            headers: stHeaders,
+            body: formData,
+        });
 
-            await fetch('/api/characters/edit-avatar', {
-                method: 'POST',
-                headers: avatarHeaders,
-                body: avatarFormData,
-            });
-        } catch (avatarErr) {
-            console.warn('[chub-search] Avatar update failed (character was still imported):', avatarErr.message);
+        if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            throw new Error(`Import failed: ${res.status} ${errText}`);
+        }
+    } else {
+        // Fallback: upload JSON only (no avatar)
+        const jsonBlob = new Blob([JSON.stringify(cardData)], { type: 'application/json' });
+        const formData = new FormData();
+        formData.append('avatar', jsonBlob, 'character.json');
+        formData.append('file_type', 'json');
+
+        const stHeaders = getSTHeaders();
+        delete stHeaders['Content-Type'];
+
+        const res = await fetch('/api/characters/import', {
+            method: 'POST',
+            headers: stHeaders,
+            body: formData,
+        });
+
+        if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            throw new Error(`Import failed: ${res.status} ${errText}`);
         }
     }
 
@@ -392,6 +421,35 @@ export async function importViaJSON(v2Data, avatarBlob, avatarFileName = 'avatar
     if (typeof ctx.getCharacters === 'function') {
         await ctx.getCharacters();
     }
+}
+
+/**
+ * Convert an image blob (WebP, JPG, etc.) to PNG via canvas.
+ * @param {Blob} blob
+ * @returns {Promise<Blob>}
+ */
+async function convertToPng(blob) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(blob);
+        img.onload = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0);
+            URL.revokeObjectURL(url);
+            canvas.toBlob((pngBlob) => {
+                if (pngBlob) resolve(pngBlob);
+                else reject(new Error('Canvas toBlob returned null'));
+            }, 'image/png');
+        };
+        img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error('Failed to load image'));
+        };
+        img.src = url;
+    });
 }
 
 /**

@@ -183,7 +183,44 @@ export const chubProvider = {
     },
 
     async importCard(card, detail) {
-        // Fetch full detail if not already loaded
+        // Strategy 1: Try to download the full PNG character card from Chub CDN
+        // This PNG already has V2 JSON embedded — upload directly to ST
+        try {
+            const pngBlob = await proxyFetchBlob(
+                `${CHUB_AVATARS}/avatars/${encodeURI(card.id)}/chara_card_v2.png`,
+            );
+            if (pngBlob && pngBlob.size > 1000) {
+                const formData = new FormData();
+                formData.append('avatar', pngBlob, 'character.png');
+                formData.append('file_type', 'png');
+
+                const { getSTHeaders } = await import('./base.js');
+                const stHeaders = getSTHeaders();
+                delete stHeaders['Content-Type'];
+
+                const res = await fetch('/api/characters/import', {
+                    method: 'POST',
+                    headers: stHeaders,
+                    body: formData,
+                });
+
+                if (res.ok) {
+                    // Refresh character list
+                    try {
+                        const ctx = SillyTavern.getContext();
+                        if (typeof ctx.getCharacters === 'function') {
+                            await ctx.getCharacters();
+                        }
+                    } catch { /* ignore */ }
+                    return;
+                }
+                console.warn('[chub-search] Direct PNG import failed, falling back to JSON');
+            }
+        } catch (pngErr) {
+            console.warn('[chub-search] PNG card download failed:', pngErr.message);
+        }
+
+        // Strategy 2: Build from API data + avatar
         let cardDetail = detail;
         if (!cardDetail) cardDetail = await this.fetchDetail(card);
 
@@ -205,13 +242,9 @@ export const chubProvider = {
         // Fetch avatar image
         let avatarBlob = null;
         try {
-            avatarBlob = await proxyFetchBlob(`${CHUB_AVATARS}/avatars/${encodeURI(card.id)}/chara_card_v2.png`);
+            avatarBlob = await proxyFetchBlob(`${CHUB_AVATARS}/avatars/${encodeURI(card.id)}/avatar.webp`);
         } catch {
-            try {
-                avatarBlob = await proxyFetchBlob(`${CHUB_AVATARS}/avatars/${encodeURI(card.id)}/avatar.webp`);
-            } catch {
-                /* no avatar */
-            }
+            /* no avatar */
         }
 
         await importViaJSON(v2, avatarBlob, 'avatar.png');
